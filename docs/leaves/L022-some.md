@@ -1,47 +1,77 @@
-# L022-some v2
+# L022-some v5 交叉索引
 
-基线为 makedotfun/spec-rego 的 45fe1dd25284b23e15e88aa2266abe26848dc948。
-实现、测试和本文是交付包内全部文件。
+只提交 src/lang/some.js、test/L022-some.js 和本说明。验收基准是
+PR #547 父提交 f180093 与原 brief 的 45fe1dd 各自的未修改树。
 
-## 评审核实
+## 范围
 
-1. 该基线的 L024 已落地。即使它是标准 stub，parser/body.js 的
-   parseLiteralImpl 也会捕获 notImplemented 并重置游标。未注册时直接
-   调用 undefined 确有风险。v2 只读取标识符列表，保留基线单变量和
-   双变量 in 的 AST 形式，不调用 L024 注册项，不实现成员求值。
-   独立进程验证了未注册和 stub 两种状态的声明、两种变量成员语法及模式拒绝。
-2. OPA v1.23.0 的 v1/ast/rego_v1.go 中 checkRootDocumentOverrides
-   对表达式检查 IsAssignment()。在 v1/ast/compile.go 中，
-   rewriteSomeDeclStatement 通过 rewriteDeclaredVar 注册变量，
-   rewriteDeclaredVarsInTerm 将已声明的裸根引用改为局部变量。
-   因此不一律拒绝 some input/data。未使用的声明仍报编译错。
-   v2 沿用 every/names.js 的 prepare 链，在解析名字前规范化裸根引用，
-   保留函数名和 with 目标。该钩子不改写其他文件。
-3. orderBody 遍历本作用域内的比较和二元算术，寻找左项读取且右项
-   以索引绑定的 some 变量。WeakSet 记录调用节点，不缓存后续阶段
-   可能重命名的变量名。变量尚未绑定时先枚举右项，把每个值随绑定环境
-   交给原运算符，保留参数方向及多解。不把推导式内部索引当外部绑定。
-   测试覆盖嵌套索引、算术、数组比较、赋值内比较、多键、with 和不等式。
-   该处理运行在安全检查之后。已观察到 some i; i+1 == input[i]
-   在基线和 v2 仍由上游 safety 拒绝，未绕过检查或修改编译器。
-4. 不读取任意模式。some [a,b] in xs 等在此基线仍为解析错误。
-   v1 额外改变的 L024 和 L040 公开记录全部恢复基线。
-5. evalSome 不清空环境。L012 对副本检查声明，logic-ops/rename.js
-   对实际 AST 的嵌套局部改名。测试覆盖同名规则、导入、数组、集合和对象
-   推导式，外层值保留。声明前引用与重复声明由现有编译器报告。
-   参照 OPA v1/ast/compile_test.go 的 redeclare reference err 和 redeclare err。
+- 普通 some 只读取标识符列表。遇到 in 时使用 parser/body.js 的
+  notImplemented 回退协议，恢复解析位置并交还原语法。没有注册
+  SomeIn 拦截器、竖线解析器或任何推导式求值器。
+- evalSome 仅在存在同名绑定时重建局部环境。保留上下文、无关绑定、
+  false 和 null，不修改外层帧。直接测试 node 注册项和 literal 入口。
+- orderBody 只在已声明变量所在的同一个 body 中识别正向的直接二元
+  equal、eq、neq。左边必须是裸 Var，右边必须是路径中直接用本作用域已声明的任意 some
+  Var 作键的 Ref。引用已在左边或变量已有值时沿用原顺序。实际求值
+  通过 WeakSet 标记调用。源 AST 和
+  with 保持原样。没有求值后固化 Scalar，也不重排算术或大小比较。
+- 删除 complete.prepare 包装、根引用改写、算术键求解和
+  声明报错改写。没有直接改动其他 leaf 文件。
+- 保留 every 内的局部声明。直接等同循环参数的 some 局部只取当前参数，
+  原比较继续执行。旧树用 spelling 在安全检查副本中表示该有限域。
+  新树只在 safety 报 unsafe 时对副本重跑注册的安全检查，其他未绑定值
+  仍会报错。副本中的单元素域不改变用户输入的 SomeIn 求值路径。
 
-## 复测
+## 实测与复现
 
-在干净 git archive 上解压 ZIP，使用 Node 24.24.0。
+使用 Node 24.24.0，将 ZIP 分别解压覆盖两份干净的 git archive。
+在每份未修改的树和覆盖后的树上运行全量测试和公开记录生成器。
 
-- node --test test/L022-some.js 通过 13/13。公开例 2/3 → 3/3。
-  ex2 的 bindings 从 [] 变为 [{"x":1}]，与 OPA v1/test/cases/testdata/v1/planner-ir/test-array-ir-unify.yaml 一致。
-- node --test --test-reporter=tap test/*.js 基线 254/261，v2 为 267/274。
-  同名七项失败，涉及 L012、L013、L024、L037。
-- node tools/run.mjs --cases examples --out /tmp/results.json
-  逐条比较 2172 条 records，仅 L022-some.ex2 改变。按无序绑定行、
-  sort_bindings 顶层数组排序、错误码及 contains 子串作本地比较，
-  通过 978 → 979，失败 1194 → 1193。无新增失败。
-- OPA v1.23.0 按源码 7c0ba9d 和上游测试对照。未运行 OPA 二进制、
-  隐藏 desk 或静态 gate，公开记录的隔离结果不保证隐藏判定。
+```sh
+node --test test/L022-some.js
+node --test --test-reporter=tap test/*.js
+node tools/run.mjs --cases examples --out /tmp/records.json
+```
+
+| 检查 | f180093 | 45fe1dd |
+| --- | ---: | ---: |
+| 隔离版专项测试 | 27/27 | 27/27 |
+| 全量单测通过数 | 23/23 → 50/50 | 254/261 → 281/288 |
+| 公开样例通过数 | 593 → 594 | 978 → 979 |
+| 公开记录有变化 | 1/2172 | 1/2172 |
+| 原通过变失败 | 0 | 0 |
+
+专项测试没有跳过。45fe1dd 的七项原失败分布在 L012、L013、L024、
+L037，测试名保持一致。公开样例按 expect 比较无序绑定行，处理
+sort_bindings 及错误码和 contains。另逐 ID 比较原始 records 字符串。
+两组唯一变化都是 L022-some.ex2，从空结果变为 x=1。ex1 为空，
+ex3 为 x="web"。两组非 L022 记录全部与各自原树一致。
+
+## v5 与 v4 的差异
+
+每个 body 单独收集直接索引关系。对 i == input[j]，仅当等式边能从 j
+回到 i，且 i 不在该引用的直接键中时，才在 i 未绑定时调用原生统一运算。
+这一步同时枚举 j 并约束 i，后续条件验证整个环。已绑定的变量仍按原式
+检查。自索引走原来的引用优先路径。neq 只作比较，不提供等式边。
+安全检查只在副本上使用等价写法。单独的 some i,j; i == input[j]
+仍报 unsafe。未增加对计算键、推导式语法或 some-in 的处理。
+
+沿用 v4 全部 24 项测试，新增 3 项在 v4 两棵树上都失败，在 v5 均通过。
+
+- some i,j; i == input[j]; j == input[i] 在 [1,0] 返回 (0,1)、(1,0)。
+  另测分开声明、预绑定、空输入及无解。
+- some i,j,k; i == input[j]; j == input[k]; k == input[i] 在 [1,2,0]
+  返回 (0,2,1)、(1,0,2)、(2,1,0)。
+- 在规则头、else、函数及部分集合规则中使用交叉索引。
+
+另枚举长度 n 为 1 至 4、各项均在 0 至 n-1 内的全部数组，分别检查
+二元和三元环。以每个 i 为起点，沿数组取值两次或三次，回到起点时
+收录对应元组。每棵树 576 次查询均与直接计算一致。
+两树公开记录文件分别与 v4 字节一致。公开集没有新增交叉索引记录。
+
+## 静态门禁与外部验证
+
+实现 185 行。本地调用仓库 tools/gate/gate.mjs 的 runGate，两个基线
+均通过。ESLint 无错误或警告，依赖违规和重复新增行均为零。
+静态门禁覆盖 300 行和复杂度 20 上限。未运行 OPA 二进制或隐藏 desk。
+公开样例隔离不保证隐藏用例一定新增通过或满足 desk 的隔离判定。
